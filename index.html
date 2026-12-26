@@ -1,0 +1,1464 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>卡皮巴拉一刀切</title>
+<style>
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+    -webkit-tap-highlight-color: transparent;
+    -webkit-touch-callout: none;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: #10211d;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    touch-action: manipulation;
+  }
+  #stage-wrap {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 25%, #23473e 0%, #10211d 80%);
+  }
+  canvas {
+    display: block;
+    touch-action: manipulation;
+    box-shadow: 0 18px 60px rgba(0, 0, 0, 0.55);
+  }
+</style>
+</head>
+<body>
+<div id="stage-wrap">
+  <canvas id="game"></canvas>
+</div>
+<script>
+(() => {
+  'use strict';
+
+  // =========================================================================
+  // 1. 基础配置与美术卡锚点色（日式温泉竹绿 × 焦糖水豚 × 爆汁鲜果）
+  // =========================================================================
+  const W = 720;
+  const H = 1280;
+  const SAFE_RIGHT = 588;
+  const BEST_KEY = 'capy_slice_best_v1';
+
+  const COLORS = {
+    bgTop: '#16302B',
+    bgMid: '#244A40',
+    bgBot: '#1A362F',
+    woodTop: '#D9A76A',
+    woodSide: '#A8733B',
+    woodDark: '#6E461F',
+    capyMain: '#A87449',
+    capyLight: '#D4A373',
+    capyDark: '#7C512D',
+    orange: '#FF8C24',
+    melonRed: '#FF4D5A',
+    matcha: '#52C46B',
+    yellow: '#FFD23F',
+    danger: '#FF3B30',
+    ink: '#1E1510',
+    white: '#FFFFFF'
+  };
+
+  const QUOTES = {
+    ready: ['情绪稳定，点一下开切~', '橘子很甜，请轻点切'],
+    slice: ['切得真齐~', '情绪极其稳定', '丝滑，很解压', '好刀法，再来一刀', '本豚觉得很行'],
+    combo: ['连切暴击！本豚都看呆了', '这手速，厨神转世！', '太解压了吧！'],
+    clear: ['漂亮！稳稳拿下乘倍！', '淡定通关，下一关继续~'],
+    boom: ['没事，毛焦了而已…', '情绪…稍微波动了一下', '这颗黑橘子有点炸嘴'],
+    fall: ['刀掉温泉里了，捞一下', '没关系，泡个澡再切']
+  };
+
+  const TABLE_Y = 820;
+
+  // =========================================================================
+  // 2. Canvas 与 DPR 自适应
+  // =========================================================================
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  let viewScale = 1;
+  let dpr = 1;
+
+  function resizeCanvas() {
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const ratio = W / H;
+    let cssW = vw;
+    let cssH = vh;
+    if (vw / vh > ratio) {
+      cssH = vh;
+      cssW = Math.round(vh * ratio);
+    } else {
+      cssW = vw;
+      cssH = Math.round(vw / ratio);
+    }
+    dpr = Math.min(window.devicePixelRatio || 1, 2);
+    canvas.style.width = cssW + 'px';
+    canvas.style.height = cssH + 'px';
+    canvas.width = Math.round(W * dpr);
+    canvas.height = Math.round(H * dpr);
+    viewScale = cssW / W;
+  }
+  window.addEventListener('resize', resizeCanvas);
+  resizeCanvas();
+
+  // =========================================================================
+  // 3. WebAudio 零外链解压音效引擎 + 震动反馈
+  // =========================================================================
+  const AudioEngine = {
+    ctx: null,
+    muted: false,
+    noiseBuf: null,
+
+    unlock() {
+      if (!this.ctx) {
+        const AC = window.AudioContext || window.webkitAudioContext;
+        if (!AC) return;
+        this.ctx = new AC();
+        const len = this.ctx.sampleRate * 0.35;
+        const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
+        const d = buf.getChannelData(0);
+        for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+        this.noiseBuf = buf;
+      }
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+    },
+
+    vibrate(pat) {
+      if (this.muted) return;
+      try {
+        if (navigator && typeof navigator.vibrate === 'function') navigator.vibrate(pat);
+      } catch (_) {}
+    },
+
+    playFlip() {
+      this.vibrate([12]);
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      if (this.noiseBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuf;
+        const f = this.ctx.createBiquadFilter();
+        f.type = 'bandpass';
+        f.frequency.setValueAtTime(600, now);
+        f.frequency.exponentialRampToValueAtTime(1900, now + 0.12);
+        f.Q.value = 2.2;
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.001, now);
+        g.gain.linearRampToValueAtTime(0.14, now + 0.03);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+        src.connect(f).connect(g).connect(this.ctx.destination);
+        src.start(now);
+        src.stop(now + 0.15);
+      }
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(260, now);
+      osc.frequency.exponentialRampToValueAtTime(520, now + 0.08);
+      g.gain.setValueAtTime(0.1, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.1);
+    },
+
+    playSlice(combo) {
+      this.vibrate([18]);
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      // 脆响切瓜高频 + 上升音阶解压反馈
+      if (this.noiseBuf) {
+        const src = this.ctx.createBufferSource();
+        src.buffer = this.noiseBuf;
+        const f = this.ctx.createBiquadFilter();
+        f.type = 'highpass';
+        f.frequency.setValueAtTime(2600, now);
+        const g = this.ctx.createGain();
+        g.gain.setValueAtTime(0.16, now);
+        g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+        src.connect(f).connect(g).connect(this.ctx.destination);
+        src.start(now);
+        src.stop(now + 0.1);
+      }
+      const pitch = 523.25 * Math.pow(1.06, Math.min(combo, 12));
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(pitch, now);
+      osc.frequency.exponentialRampToValueAtTime(pitch * 1.25, now + 0.1);
+      g.gain.setValueAtTime(0.18, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.14);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.15);
+    },
+
+    playStick() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      // 菜刀扎进木砧板的扎实闷响“笃”
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(165, now);
+      osc.frequency.exponentialRampToValueAtTime(62, now + 0.075);
+      g.gain.setValueAtTime(0.24, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.1);
+    },
+
+    playBounce() {
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.exponentialRampToValueAtTime(340, now + 0.08);
+      g.gain.setValueAtTime(0.12, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.1);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.11);
+    },
+
+    playMultiplier(isGood) {
+      this.vibrate(isGood ? [25, 30, 50] : [55]);
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const notes = isGood ? [523.25, 659.25, 783.99, 1046.5] : [330, 260];
+      notes.forEach((f, i) => {
+        const t = now + i * 0.07;
+        const osc = this.ctx.createOscillator();
+        const g = this.ctx.createGain();
+        osc.type = 'triangle';
+        osc.frequency.setValueAtTime(f, t);
+        g.gain.setValueAtTime(0.2, t);
+        g.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+        osc.connect(g).connect(this.ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.27);
+      });
+    },
+
+    playBoom() {
+      this.vibrate([90, 40, 120]);
+      if (this.muted || !this.ctx) return;
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(150, now);
+      osc.frequency.exponentialRampToValueAtTime(35, now + 0.32);
+      g.gain.setValueAtTime(0.24, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.35);
+      osc.connect(g).connect(this.ctx.destination);
+      osc.start(now);
+      osc.stop(now + 0.36);
+    }
+  };
+
+  // =========================================================================
+  // 4. 游戏状态与关卡生成器
+  // =========================================================================
+  function loadBest() {
+    try {
+      const v = parseInt(localStorage.getItem(BEST_KEY) || '0', 10);
+      return Number.isFinite(v) && v > 0 ? v : 0;
+    } catch (_) { return 0; }
+  }
+  function saveBest(v) {
+    try { localStorage.setItem(BEST_KEY, String(v)); } catch (_) {}
+  }
+  function pick(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+
+  const ITEM_KINDS = [
+    { id: 'orange', name: '小橘子', pts: 10, r: 34, color: '#FF8C24', inner: '#FFC46B', juice: '#FFA940' },
+    { id: 'melon',  name: '大西瓜', pts: 20, r: 44, color: '#2E8B57', inner: '#FF4D5A', juice: '#FF5E6C' },
+    { id: 'matcha', name: '抹茶卷', pts: 30, r: 38, color: '#52C46B', inner: '#FFF3D6', juice: '#82E095' },
+    { id: 'yuzu',   name: '黄金柚', pts: 50, r: 46, color: '#FFD23F', inner: '#FFF6B3', juice: '#FFE066' }
+  ];
+
+  // 终点乘倍靶塔槽位（从上到下，越高倍率越高）
+  const TARGET_SLOTS = [
+    { label: '×5 佛系暴击', mult: 5, add: 0, color: '#FFD23F', text: '#1E1510' },
+    { label: '×3 超级解压', mult: 3, add: 0, color: '#FF6B4A', text: '#FFFFFF' },
+    { label: '×2 翻倍爽切', mult: 2, add: 0, color: '#52C46B', text: '#FFFFFF' },
+    { label: '+50 稳妥加分', mult: 1, add: 50, color: '#4FA8E8', text: '#FFFFFF' },
+    { label: '÷2 手滑打折', mult: 0.5, add: 0, color: '#64748B', text: '#FFFFFF' }
+  ];
+
+  const state = {
+    phase: 'ready', // 'ready' | 'playing' | 'stage_clear' | 'gameover'
+    stage: 1,
+    score: 0,
+    stageScore: 0,
+    best: loadBest(),
+    newBest: false,
+    combo: 0,
+    maxCombo: 0,
+    slicedTotal: 0,
+    paused: false,
+    clock: 0,
+    hitstop: 0,
+    shake: 0,
+    flashAlpha: 0,
+    flashColor: '#FFD23F',
+    gameoverLockUntil: 0,
+    stageClearTimer: 0,
+    failReason: 'boom',
+
+    // 摄像机水平滚动
+    camX: 0,
+
+    // 主角：水豚小菜刀
+    knife: {
+      x: 180,
+      y: TABLE_Y - 12,
+      vx: 0,
+      vy: 0,
+      angle: Math.PI * 0.5, // 0=向右, PI/2=刀刃朝下扎入砧板
+      angVel: 0,
+      stuck: true,
+      trail: []
+    },
+
+    // 关卡物件、台面段、终点塔
+    tables: [],
+    items: [],
+    halves: [],
+    particles: [],
+    popups: [],
+    towerX: 2400,
+    towerHitSlot: -1,
+
+    // 卡皮巴拉裁判状态
+    capy: {
+      mood: 'chill', // 'chill' | 'happy' | 'shock'
+      moodTimer: 0,
+      quote: '情绪稳定，点一下开切~',
+      quoteTimer: 3.0,
+      orangeBob: 0
+    }
+  };
+
+  const MUTE_BTN = { x: 292, y: 44, w: 46, h: 46 };
+  const RESTART_BTN = { x: 108, y: 796, w: 384, h: 86 };
+
+  function setCapy(mood, quote, dur) {
+    state.capy.mood = mood;
+    state.capy.moodTimer = dur || 1.4;
+    state.capy.quote = quote;
+    state.capy.quoteTimer = dur || 1.8;
+  }
+
+  function addPopup(x, y, text, color, size, screenSpace) {
+    state.popups.push({
+      x, y, text, color,
+      size: size || 38,
+      life: 0.95,
+      maxLife: 0.95,
+      screenSpace: !!screenSpace
+    });
+  }
+
+  function spawnJuice(x, y, color, count) {
+    for (let i = 0; i < count; i++) {
+      const a = Math.random() * Math.PI * 2;
+      const sp = 110 + Math.random() * 290;
+      state.particles.push({
+        x, y,
+        vx: Math.cos(a) * sp,
+        vy: Math.sin(a) * sp - 140,
+        size: 5 + Math.random() * 7,
+        color,
+        life: 0.45 + Math.random() * 0.4,
+        maxLife: 0.85
+      });
+    }
+  }
+
+  function buildStage(stageNum) {
+    state.stage = stageNum;
+    state.stageScore = 0;
+    state.combo = 0;
+    state.tables = [];
+    state.items = [];
+    state.halves = [];
+    state.towerHitSlot = -1;
+
+    // 起始安全砧板
+    let cursorX = 60;
+    const startW = 360;
+    state.tables.push({ x: cursorX, w: startW });
+    cursorX += startW;
+
+    const segments = 5 + Math.min(stageNum, 4);
+    for (let s = 0; s < segments; s++) {
+      // 温泉间隙（第 1 关窄而友好，后面稍宽）
+      const gap = 88 + Math.min(stageNum * 8, 36);
+      cursorX += gap;
+
+      const segW = 280 + Math.floor(Math.random() * 140);
+      state.tables.push({ x: cursorX, w: segW });
+
+      // 在当前台面上生成 2~3 个切片水果/偶尔夹杂 1 个炸弹
+      const count = 2 + (Math.random() < 0.55 ? 1 : 0);
+      const step = segW / (count + 1);
+      for (let i = 0; i < count; i++) {
+        const ix = cursorX + step * (i + 1);
+        const isBomb = (stageNum >= 1 && s >= 1 && i === 1 && Math.random() < Math.min(0.45, 0.22 + stageNum * 0.06));
+        if (isBomb) {
+          state.items.push({
+            x: ix,
+            y: TABLE_Y - 34,
+            r: 32,
+            isBomb: true,
+            sliced: false,
+            bobPhase: Math.random() * Math.PI * 2
+          });
+        } else {
+          const kind = (s === segments - 1 && i === count - 1)
+            ? ITEM_KINDS[3]
+            : ITEM_KINDS[Math.floor(Math.random() * 3)];
+          const lift = Math.random() < 0.35 ? 68 : 0; // 部分水果漂浮在空中，诱导连切！
+          state.items.push({
+            x: ix,
+            y: TABLE_Y - kind.r - lift,
+            r: kind.r,
+            kind,
+            isBomb: false,
+            sliced: false,
+            bobPhase: Math.random() * Math.PI * 2,
+            floating: lift > 0
+          });
+        }
+      }
+      cursorX += segW;
+    }
+
+    // 终点乘倍靶塔前留一小段起跳冲刺间隙
+    state.towerX = cursorX + 145;
+
+    // 重置菜刀到起点砧板
+    const k = state.knife;
+    k.x = 190;
+    k.y = TABLE_Y - 12;
+    k.vx = 0;
+    k.vy = 0;
+    k.angle = Math.PI * 0.5;
+    k.angVel = 0;
+    k.stuck = true;
+    k.trail = [];
+    state.camX = 0;
+  }
+
+  function resetGame() {
+    state.phase = 'ready';
+    state.score = 0;
+    state.newBest = false;
+    state.maxCombo = 0;
+    state.slicedTotal = 0;
+    state.particles = [];
+    state.popups = [];
+    state.shake = 0;
+    state.flashAlpha = 0;
+    buildStage(1);
+    setCapy('chill', pick(QUOTES.ready), 3.0);
+  }
+
+  function flipKnife() {
+    if (state.phase === 'ready') {
+      state.phase = 'playing';
+    }
+    if (state.phase !== 'playing') return;
+
+    const k = state.knife;
+    k.stuck = false;
+    k.vx = 305;
+    k.vy = -760;
+    k.angVel = 9.4; // 爽快 360° 前翻
+    AudioEngine.playFlip();
+  }
+
+  function triggerGameOver(reason) {
+    state.failReason = reason;
+    state.phase = 'gameover';
+    state.gameoverLockUntil = performance.now() + 420;
+    state.shake = 0.42;
+    state.flashAlpha = 0.36;
+    state.flashColor = COLORS.danger;
+    if (reason === 'boom') {
+      AudioEngine.playBoom();
+      setCapy('shock', pick(QUOTES.boom), 3.0);
+    } else {
+      AudioEngine.playBounce();
+      setCapy('chill', pick(QUOTES.fall), 3.0);
+    }
+  }
+
+  function getRank(score) {
+    if (score >= 1200) return { title: '佛系刀神', badge: '👑', desc: '一刀断愁丝，水豚尊你为厨神！' };
+    if (score >= 600)  return { title: '解压大师', badge: '🍊', desc: '切片齐刷刷，强迫症看了极度舒适！' };
+    if (score >= 220)  return { title: '切瓜好手', badge: '🔪', desc: '手感已经来了，差一把高倍靶暴击！' };
+    return { title: '情绪稳定萌新', badge: '🦫', desc: '没关系，先泡个温泉再来一刀~' };
+  }
+
+  // =========================================================================
+  // 5. 纯单击输入与生命周期保护
+  // =========================================================================
+  function getPt(e) {
+    const rect = canvas.getBoundingClientRect();
+    return {
+      x: (e.clientX - rect.left) / viewScale,
+      y: (e.clientY - rect.top) / viewScale
+    };
+  }
+  function inRect(p, r) {
+    return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h;
+  }
+
+  canvas.addEventListener('pointerdown', (e) => {
+    if (e.isPrimary === false) return;
+    e.preventDefault();
+    AudioEngine.unlock();
+    const pt = getPt(e);
+
+    if (inRect(pt, MUTE_BTN)) {
+      AudioEngine.muted = !AudioEngine.muted;
+      return;
+    }
+
+    if (state.phase === 'gameover') {
+      if (performance.now() < state.gameoverLockUntil) return;
+      if (inRect(pt, RESTART_BTN) || pt.x < SAFE_RIGHT) {
+        resetGame();
+        state.phase = 'playing';
+        flipKnife();
+      }
+      return;
+    }
+
+    if (state.phase === 'ready' || state.phase === 'playing') {
+      flipKnife();
+    }
+  }, { passive: false });
+
+  document.addEventListener('visibilitychange', () => {
+    state.paused = document.hidden;
+    if (document.hidden && AudioEngine.ctx && AudioEngine.ctx.state === 'running') {
+      AudioEngine.ctx.suspend().catch(() => {});
+    } else if (!document.hidden && AudioEngine.ctx && AudioEngine.ctx.state === 'suspended' && !AudioEngine.muted) {
+      AudioEngine.ctx.resume().catch(() => {});
+    }
+  });
+  window.addEventListener('blur', () => { state.paused = true; });
+  window.addEventListener('focus', () => { state.paused = false; });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && !e.repeat) {
+      e.preventDefault();
+      AudioEngine.unlock();
+      if (state.phase === 'gameover') {
+        if (performance.now() >= state.gameoverLockUntil) { resetGame(); state.phase = 'playing'; flipKnife(); }
+      } else {
+        flipKnife();
+      }
+    }
+  });
+
+  // =========================================================================
+  // 6. 物理更新（翻刀、爆汁切片、靶塔乘倍）
+  // =========================================================================
+  function addScore(pts) {
+    state.score = Math.max(0, Math.round(state.score + pts));
+    if (state.score > state.best) {
+      state.best = state.score;
+      state.newBest = true;
+      saveBest(state.best);
+    }
+  }
+
+  function update(dt) {
+    if (state.paused) return;
+    state.clock += dt;
+
+    if (state.shake > 0) state.shake = Math.max(0, state.shake - dt);
+    if (state.flashAlpha > 0) state.flashAlpha = Math.max(0, state.flashAlpha - dt * 1.8);
+    if (state.capy.quoteTimer > 0) state.capy.quoteTimer = Math.max(0, state.capy.quoteTimer - dt);
+    if (state.capy.moodTimer > 0) {
+      state.capy.moodTimer -= dt;
+      if (state.capy.moodTimer <= 0 && state.phase === 'playing') state.capy.mood = 'chill';
+    }
+
+    // 切开两半飞散物理
+    for (let i = state.halves.length - 1; i >= 0; i--) {
+      const h = state.halves[i];
+      h.life -= dt;
+      if (h.life <= 0) { state.halves.splice(i, 1); continue; }
+      h.vy += 1200 * dt;
+      h.x += h.vx * dt;
+      h.y += h.vy * dt;
+      h.rot += h.vrot * dt;
+    }
+
+    // 粒子与飘字
+    for (let i = state.particles.length - 1; i >= 0; i--) {
+      const p = state.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) { state.particles.splice(i, 1); continue; }
+      p.vy += 880 * dt;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+    }
+    for (let i = state.popups.length - 1; i >= 0; i--) {
+      const pop = state.popups[i];
+      pop.life -= dt;
+      pop.y -= 68 * dt;
+      if (pop.life <= 0) state.popups.splice(i, 1);
+    }
+
+    // 爽感顿帧
+    if (state.hitstop > 0) {
+      state.hitstop = Math.max(0, state.hitstop - dt);
+      return;
+    }
+
+    // 过关短庆祝 -> 自动进下一关
+    if (state.phase === 'stage_clear') {
+      state.stageClearTimer -= dt;
+      if (state.stageClearTimer <= 0) {
+        state.phase = 'playing';
+        buildStage(state.stage + 1);
+        setCapy('chill', `第 ${state.stage} 关开切！淡定~`, 2.0);
+      }
+      return;
+    }
+
+    if (state.phase !== 'playing') return;
+
+    const k = state.knife;
+    if (!k.stuck) {
+      k.vy += 2050 * dt;
+      k.x += k.vx * dt;
+      k.y += k.vy * dt;
+      k.angle += k.angVel * dt;
+
+      // 刀锋光轨
+      const tipX = k.x + Math.cos(k.angle) * 62;
+      const tipY = k.y + Math.sin(k.angle) * 62;
+      k.trail.push({ x: tipX, y: tipY });
+      if (k.trail.length > 9) k.trail.shift();
+
+      // 1. 检测切片水果 / 炸弹碰撞
+      const bladeMidX = k.x + Math.cos(k.angle) * 32;
+      const bladeMidY = k.y + Math.sin(k.angle) * 32;
+
+      for (const it of state.items) {
+        if (it.sliced) continue;
+        const iy = it.y + (it.floating ? Math.sin(state.clock * 4 + it.bobPhase) * 10 : 0);
+        const dist = Math.min(
+          Math.hypot(tipX - it.x, tipY - iy),
+          Math.hypot(bladeMidX - it.x, bladeMidY - iy)
+        );
+        if (dist <= it.r + 24) {
+          it.sliced = true;
+          if (it.isBomb) {
+            spawnJuice(it.x, iy, '#FF3B30', 26);
+            spawnJuice(it.x, iy, '#222222', 18);
+            triggerGameOver('boom');
+            return;
+          } else {
+            state.combo += 1;
+            if (state.combo > state.maxCombo) state.maxCombo = state.combo;
+            state.slicedTotal += 1;
+            const pts = it.kind.pts + (state.combo >= 3 ? state.combo * 5 : 0);
+            state.stageScore += pts;
+            addScore(pts);
+            state.hitstop = 0.042;
+            state.shake = 0.14;
+            AudioEngine.playSlice(state.combo);
+            spawnJuice(it.x, iy, it.kind.juice, 18);
+
+            // 生成左右两半飞散切片
+            [-1, 1].forEach((side) => {
+              state.halves.push({
+                x: it.x + side * 8,
+                y: iy,
+                vx: side * (130 + Math.random() * 90) + k.vx * 0.25,
+                vy: -220 - Math.random() * 120,
+                rot: side * 0.2,
+                vrot: side * (6 + Math.random() * 4),
+                side,
+                kind: it.kind,
+                life: 0.9
+              });
+            });
+
+            const lbl = state.combo >= 3 ? `+${pts} ${state.combo}连切!` : `+${pts}`;
+            addPopup(it.x, iy - 34, lbl, it.kind.id === 'yuzu' ? COLORS.yellow : COLORS.white, state.combo >= 3 ? 42 : 36, false);
+
+            if (state.combo >= 3) {
+              setCapy('happy', pick(QUOTES.combo), 1.6);
+            } else if (Math.random() < 0.45) {
+              setCapy('happy', pick(QUOTES.slice), 1.3);
+            }
+          }
+        }
+      }
+
+      // 2. 检测终点乘倍靶塔碰撞
+      const towerTop = TABLE_Y - TARGET_SLOTS.length * 88;
+      if (tipX >= state.towerX - 10 && tipY >= towerTop && tipY <= TABLE_Y + 20) {
+        const slotIdx = Math.max(0, Math.min(TARGET_SLOTS.length - 1, Math.floor((tipY - towerTop) / 88)));
+        const slot = TARGET_SLOTS[slotIdx];
+        state.towerHitSlot = slotIdx;
+        k.stuck = true;
+        k.vx = 0;
+        k.vy = 0;
+        k.angle = 0; // 水平扎入靶心
+        k.x = state.towerX - 58;
+
+        // 结算本关乘倍奖励
+        const baseStage = Math.max(30, state.stageScore);
+        const bonus = slot.add > 0
+          ? slot.add
+          : Math.round(baseStage * (slot.mult - 1));
+        addScore(bonus);
+
+        const isGood = slot.mult >= 2 || slot.add > 0;
+        AudioEngine.playMultiplier(isGood);
+        state.flashAlpha = 0.28;
+        state.flashColor = slot.color;
+        spawnJuice(state.towerX, tipY, slot.color, 34);
+        addPopup(360, 420, `${slot.label}!`, slot.color, 48, true);
+        setCapy('happy', pick(QUOTES.clear), 1.8);
+
+        state.phase = 'stage_clear';
+        state.stageClearTimer = 1.35;
+        return;
+      }
+
+      // 3. 检测落到木砧板表面（刀刃朝下扎住，刀背朝下轻弹）
+      if (k.vy > 0 && k.y >= TABLE_Y - 12) {
+        const overTable = state.tables.some((tb) => k.x >= tb.x - 14 && k.x <= tb.x + tb.w + 14);
+        if (overTable && k.y <= TABLE_Y + 34) {
+          // 归一化角度到 [0, 2PI)
+          const norm = ((k.angle % (Math.PI * 2)) + Math.PI * 2) % (Math.PI * 2);
+          // 刀刃朝下角度大约在 [0.15*PI, 0.85*PI] 区间 -> 稳稳扎住！
+          if (norm >= 0.12 * Math.PI && norm <= 0.92 * Math.PI) {
+            k.y = TABLE_Y - 12;
+            k.vx = 0;
+            k.vy = 0;
+            k.angVel = 0;
+            k.angle = Math.PI * 0.48;
+            k.stuck = true;
+            k.trail = [];
+            state.combo = 0;
+            AudioEngine.playStick();
+            spawnJuice(k.x + 10, TABLE_Y, '#E8C391', 6);
+          } else {
+            // 刀背砸台面：友好小弹一下，继续给操作空间
+            k.y = TABLE_Y - 14;
+            k.vy = -340;
+            k.vx = 140;
+            k.angVel = 7.5;
+            AudioEngine.playBounce();
+          }
+        }
+      }
+
+      // 4. 掉入温泉间隙或飞过头掉落 -> 结束本局
+      if (k.y > H + 80 || k.x > state.towerX + 220) {
+        triggerGameOver('fall');
+        return;
+      }
+    }
+
+    // 平滑摄像机追踪菜刀（把菜刀稳稳保持在屏幕偏左 30% 处，右侧视野极宽！）
+    const desiredCam = Math.max(0, Math.min(state.towerX - 460, k.x - 210));
+    state.camX += (desiredCam - state.camX) * Math.min(1, dt * 8);
+  }
+
+  // =========================================================================
+  // 7. 渲染系统（治愈温泉场景 + 佛系水豚裁判 + 菜刀 + 切片水果 + 安全区 UI）
+  // =========================================================================
+  function roundRect(c, x, y, w, h, r) {
+    c.beginPath();
+    c.moveTo(x + r, y);
+    c.arcTo(x + w, y, x + w, y + h, r);
+    c.arcTo(x + w, y + h, x, y + h, r);
+    c.arcTo(x, y + h, x, y, r);
+    c.arcTo(x, y, x + w, y, r);
+    c.closePath();
+  }
+
+  function drawBackground() {
+    const bg = ctx.createLinearGradient(0, 0, 0, H);
+    bg.addColorStop(0, COLORS.bgTop);
+    bg.addColorStop(0.55, COLORS.bgMid);
+    bg.addColorStop(1, '#102420');
+    ctx.fillStyle = bg;
+    ctx.fillRect(0, 0, W, H);
+
+    // 远景日式竹竿视差剪影
+    ctx.fillStyle = 'rgba(16, 40, 34, 0.45)';
+    for (let i = 0; i < 9; i++) {
+      const bx = ((i * 130 - state.camX * 0.25) % (W + 160) + (W + 160)) % (W + 160) - 80;
+      ctx.fillRect(bx, 0, 16 + (i % 3) * 6, 940);
+    }
+
+    // 飘升的温泉雾气圆泡
+    ctx.fillStyle = 'rgba(255, 250, 235, 0.055)';
+    for (let i = 0; i < 6; i++) {
+      const sx = (i * 145 + Math.sin(state.clock * 0.7 + i) * 30) % W;
+      const sy = 960 - ((state.clock * 38 + i * 160) % 720);
+      ctx.beginPath();
+      ctx.arc(sx, sy, 36 + (i % 3) * 16, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 底部温泉水面（掉下去的深渊）
+    const waterGrad = ctx.createLinearGradient(0, TABLE_Y + 95, 0, H);
+    waterGrad.addColorStop(0, '#1D5E6B');
+    waterGrad.addColorStop(1, '#0F3640');
+    ctx.fillStyle = waterGrad;
+    ctx.fillRect(0, TABLE_Y + 95, W, H - TABLE_Y - 95);
+
+    ctx.strokeStyle = 'rgba(180, 240, 245, 0.25)';
+    ctx.lineWidth = 3;
+    for (let i = 0; i < 4; i++) {
+      const wy = TABLE_Y + 135 + i * 70;
+      ctx.beginPath();
+      ctx.moveTo(0, wy);
+      for (let x = 0; x <= W; x += 40) {
+        ctx.lineTo(x, wy + Math.sin(x * 0.02 + state.clock * 2.5 + i) * 6);
+      }
+      ctx.stroke();
+    }
+  }
+
+  // 居中偏上方的超萌佛系卡皮巴拉裁判（带头顶小橘子、淡定半睁眼、情绪气泡）
+  function drawCapybaraMascot() {
+    const cx = 360;
+    const cy = 326;
+    const breath = Math.sin(state.clock * 2.8) * 3;
+    const mood = state.capy.mood;
+
+    ctx.save();
+    ctx.translate(cx, cy + breath);
+
+    // 温泉木桶底座
+    ctx.fillStyle = '#8B5A2B';
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 5;
+    roundRect(ctx, -108, 34, 216, 62, 18);
+    ctx.fill();
+    ctx.stroke();
+    // 桶箍
+    ctx.fillStyle = '#E0B872';
+    ctx.fillRect(-108, 52, 216, 9);
+    ctx.fillRect(-108, 74, 216, 9);
+    // 热水面
+    ctx.fillStyle = '#7ED6DF';
+    ctx.beginPath();
+    ctx.ellipse(0, 38, 102, 16, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 圆滚滚水豚身体+头部
+    const sq = mood === 'happy' ? Math.sin(state.clock * 16) * 0.05 : 0;
+    ctx.scale(1 - sq, 1 + sq);
+
+    // 两只圆小耳朵
+    ctx.fillStyle = COLORS.capyDark;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.ellipse(-56, -48, 16, 12, -0.4, 0, Math.PI * 2);
+    ctx.ellipse(56, -48, 16, 12, 0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // 水豚主头身（方圆面包质感）
+    ctx.fillStyle = COLORS.capyMain;
+    roundRect(ctx, -78, -56, 156, 104, 48);
+    ctx.fill();
+    ctx.stroke();
+
+    // 浅色鼻吻部
+    ctx.fillStyle = COLORS.capyLight;
+    ctx.beginPath();
+    ctx.ellipse(0, 8, 44, 28, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 腮红
+    ctx.fillStyle = 'rgba(255, 138, 128, 0.55)';
+    ctx.beginPath();
+    ctx.ellipse(-44, 6, 14, 8, 0, 0, Math.PI * 2);
+    ctx.ellipse(44, 6, 14, 8, 0, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 灵魂佛系表情
+    ctx.strokeStyle = COLORS.ink;
+    ctx.lineWidth = 5;
+    ctx.lineCap = 'round';
+    if (mood === 'happy') {
+      // 开心弯眼
+      [-32, 32].forEach((ex) => {
+        ctx.beginPath();
+        ctx.arc(ex, -14, 11, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+      });
+    } else if (mood === 'shock') {
+      // 炸毛圆眼
+      [-32, 32].forEach((ex) => {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.beginPath();
+        ctx.arc(ex, -14, 11, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = COLORS.ink;
+        ctx.beginPath();
+        ctx.arc(ex, -14, 4, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    } else {
+      // 经典佛系水平一字眼“—  —”
+      ctx.beginPath();
+      ctx.moveTo(-44, -14); ctx.lineTo(-20, -14);
+      ctx.moveTo(20, -14);  ctx.lineTo(44, -14);
+      ctx.stroke();
+    }
+
+    // 呆萌“人”字鼻子嘴
+    ctx.beginPath();
+    ctx.moveTo(0, -2);
+    ctx.lineTo(0, 12);
+    ctx.moveTo(0, 12);
+    ctx.lineTo(-10, 20);
+    ctx.moveTo(0, 12);
+    ctx.lineTo(10, 20);
+    ctx.stroke();
+
+    // 头顶招牌小橘子（稳稳顶在脑袋正中）
+    const oy = -70 - (mood === 'happy' ? Math.abs(Math.sin(state.clock * 14)) * 12 : 0);
+    ctx.fillStyle = COLORS.orange;
+    ctx.beginPath();
+    ctx.arc(0, oy, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // 橘子小绿叶
+    ctx.fillStyle = COLORS.matcha;
+    ctx.beginPath();
+    ctx.ellipse(8, oy - 20, 11, 5, -0.4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.restore();
+
+    // 佛系吐槽气泡
+    if (state.capy.quoteTimer > 0 && state.capy.quote) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, state.capy.quoteTimer * 2);
+      ctx.font = 'bold 23px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      const tw = ctx.measureText(state.capy.quote).width;
+      const bw = Math.max(170, tw + 38);
+      const bx = 360 - bw / 2;
+      const by = cy - 154;
+      roundRect(ctx, bx, by, bw, 46, 20);
+      ctx.fillStyle = '#FFFDF5';
+      ctx.fill();
+      ctx.lineWidth = 4;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.stroke();
+      ctx.fillStyle = COLORS.ink;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(state.capy.quote, 360, by + 24);
+      ctx.restore();
+    }
+  }
+
+  function drawWorld() {
+    ctx.save();
+    ctx.translate(-state.camX, 0);
+
+    // 1. 木质切片砧板台面
+    for (const tb of state.tables) {
+      if (tb.x + tb.w < state.camX - 60 || tb.x > state.camX + W + 60) continue;
+      // 桌腿
+      ctx.fillStyle = COLORS.woodDark;
+      ctx.fillRect(tb.x + 24, TABLE_Y + 46, 26, 240);
+      ctx.fillRect(tb.x + tb.w - 50, TABLE_Y + 46, 26, 240);
+
+      // 厚实木砧板侧面
+      roundRect(ctx, tb.x, TABLE_Y, tb.w, 56, 14);
+      ctx.fillStyle = COLORS.woodSide;
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.stroke();
+
+      // 亮色木砧板顶面
+      roundRect(ctx, tb.x + 3, TABLE_Y + 2, tb.w - 6, 22, 10);
+      ctx.fillStyle = COLORS.woodTop;
+      ctx.fill();
+    }
+
+    // 2. 终点乘倍靶塔
+    const towerTop = TABLE_Y - TARGET_SLOTS.length * 88;
+    const tx = state.towerX;
+    // 塔柱
+    ctx.fillStyle = COLORS.woodDark;
+    ctx.fillRect(tx + 34, TABLE_Y, 36, 260);
+    TARGET_SLOTS.forEach((slot, idx) => {
+      const sy = towerTop + idx * 88;
+      const hit = state.towerHitSlot === idx;
+      roundRect(ctx, tx, sy, 142, 82, 14);
+      ctx.fillStyle = hit ? '#FFFFFF' : slot.color;
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.stroke();
+
+      ctx.fillStyle = hit ? COLORS.ink : slot.text;
+      ctx.font = '900 22px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(slot.label, tx + 71, sy + 42);
+    });
+
+    // 3. 待切水果 & 炸弹
+    for (const it of state.items) {
+      if (it.sliced || it.x < state.camX - 80 || it.x > state.camX + W + 80) continue;
+      const iy = it.y + (it.floating ? Math.sin(state.clock * 4 + it.bobPhase) * 10 : 0);
+
+      ctx.save();
+      ctx.translate(it.x, iy);
+
+      if (it.isBomb) {
+        // 闪烁黑炸弹
+        ctx.fillStyle = '#242933';
+        ctx.strokeStyle = COLORS.ink;
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(0, 0, it.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // 危险红芯闪烁
+        const glow = Math.sin(state.clock * 14) > 0;
+        ctx.fillStyle = glow ? COLORS.danger : '#8A1C1C';
+        ctx.beginPath();
+        ctx.arc(0, 0, 12, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 引信火星
+        ctx.strokeStyle = '#FFD23F';
+        ctx.lineWidth = 4;
+        ctx.beginPath();
+        ctx.moveTo(0, -it.r);
+        ctx.quadraticCurveTo(10, -it.r - 16, 20, -it.r - 10);
+        ctx.stroke();
+        ctx.fillStyle = '#FF5722';
+        ctx.beginPath();
+        ctx.arc(20, -it.r - 10, glow ? 8 : 5, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        const k = it.kind;
+        ctx.fillStyle = k.color;
+        ctx.strokeStyle = COLORS.ink;
+        ctx.lineWidth = 5;
+        ctx.beginPath();
+        ctx.arc(0, 0, it.r, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+
+        // 水果内部纹理亮点
+        ctx.fillStyle = k.inner;
+        ctx.beginPath();
+        ctx.arc(0, 0, it.r * 0.72, 0, Math.PI * 2);
+        ctx.fill();
+
+        // 顶部绿叶或高光
+        if (k.id === 'orange' || k.id === 'yuzu') {
+          ctx.fillStyle = COLORS.matcha;
+          ctx.beginPath();
+          ctx.ellipse(8, -it.r - 3, 12, 5, -0.35, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
+        ctx.fillStyle = 'rgba(255,255,255,0.45)';
+        ctx.beginPath();
+        ctx.ellipse(-it.r * 0.3, -it.r * 0.32, it.r * 0.24, it.r * 0.13, -0.5, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 4. 被劈成两半飞散的水果切片
+    for (const h of state.halves) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, h.life * 2);
+      ctx.translate(h.x, h.y);
+      ctx.rotate(h.rot);
+      ctx.fillStyle = h.kind.color;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      if (h.side < 0) ctx.arc(0, 0, h.kind.r, Math.PI * 0.5, Math.PI * 1.5);
+      else ctx.arc(0, 0, h.kind.r, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.stroke();
+
+      ctx.fillStyle = h.kind.inner;
+      ctx.beginPath();
+      if (h.side < 0) ctx.arc(0, 0, h.kind.r * 0.74, Math.PI * 0.5, Math.PI * 1.5);
+      else ctx.arc(0, 0, h.kind.r * 0.74, -Math.PI * 0.5, Math.PI * 0.5);
+      ctx.closePath();
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 5. 菜刀光轨与水豚定制小菜刀
+    const k = state.knife;
+    if (k.trail.length > 2) {
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 245, 190, 0.55)';
+      ctx.lineWidth = 10;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      k.trail.forEach((p, idx) => {
+        if (idx === 0) ctx.moveTo(p.x, p.y);
+        else ctx.lineTo(p.x, p.y);
+      });
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.save();
+    ctx.translate(k.x, k.y);
+    ctx.rotate(k.angle);
+
+    // 刀柄（焦糖水豚木柄）
+    roundRect(ctx, -46, -11, 48, 22, 9);
+    ctx.fillStyle = COLORS.capyMain;
+    ctx.fill();
+    ctx.lineWidth = 4.5;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.stroke();
+
+    // 刀柄铆钉装饰
+    ctx.fillStyle = COLORS.yellow;
+    ctx.beginPath();
+    ctx.arc(-28, 0, 4, 0, Math.PI * 2);
+    ctx.arc(-12, 0, 4, 0, Math.PI * 2);
+    ctx.fill();
+
+    // 银亮厚实菜刀身（带锋利弧刃）
+    ctx.beginPath();
+    ctx.moveTo(0, -14);
+    ctx.lineTo(74, -14);
+    ctx.quadraticCurveTo(86, 2, 66, 24);
+    ctx.lineTo(0, 22);
+    ctx.closePath();
+    const bladeGrad = ctx.createLinearGradient(0, -14, 0, 24);
+    bladeGrad.addColorStop(0, '#F1F5F9');
+    bladeGrad.addColorStop(0.65, '#CBD5E1');
+    bladeGrad.addColorStop(1, '#FFFFFF');
+    ctx.fillStyle = bladeGrad;
+    ctx.fill();
+    ctx.stroke();
+
+    // 刀身小橘子徽章
+    ctx.fillStyle = COLORS.orange;
+    ctx.beginPath();
+    ctx.arc(28, 4, 8, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+
+    // 6. 世界空间粒子与飘字
+    for (const p of state.particles) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+    for (const pop of state.popups) {
+      if (pop.screenSpace) continue;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, pop.life / 0.35);
+      ctx.font = `900 ${pop.size}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 7;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeText(pop.text, pop.x, pop.y);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, pop.x, pop.y);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawHUD() {
+    ctx.save();
+
+    // 左上标题 + 静音
+    ctx.fillStyle = COLORS.white;
+    ctx.font = '900 28px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('卡皮巴拉一刀切', 30, 66);
+
+    roundRect(ctx, MUTE_BTN.x, MUTE_BTN.y, MUTE_BTN.w, MUTE_BTN.h, 14);
+    ctx.fillStyle = 'rgba(16, 33, 29, 0.72)';
+    ctx.fill();
+    ctx.lineWidth = 2.5;
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.38)';
+    ctx.stroke();
+    ctx.font = '24px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText(AudioEngine.muted ? '🔇' : '🔊', MUTE_BTN.x + MUTE_BTN.w / 2, MUTE_BTN.y + MUTE_BTN.h / 2 + 1);
+
+    // 左上计分卡（避开右侧 1/6，且位于卡皮巴拉上方留白）
+    roundRect(ctx, 30, 96, 336, 70, 18);
+    ctx.fillStyle = 'rgba(14, 32, 28, 0.8)';
+    ctx.fill();
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = 'rgba(255, 210, 63, 0.5)';
+    ctx.stroke();
+
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#A7F3D0';
+    ctx.font = 'bold 17px sans-serif';
+    ctx.fillText('总分', 46, 118);
+
+    ctx.fillStyle = COLORS.yellow;
+    ctx.font = '900 36px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(String(state.score), 46, 147);
+
+    ctx.fillStyle = '#E2F8F0';
+    ctx.font = 'bold 17px sans-serif';
+    ctx.fillText(`第 ${state.stage} 关`, 188, 118);
+    ctx.fillText(`最高 ${state.best}`, 188, 147);
+
+    // 进度条（居中安全区上方，显示离终点乘倍靶塔的距离）
+    const prog = Math.max(0, Math.min(1, (state.knife.x - 190) / (state.towerX - 190)));
+    roundRect(ctx, 380, 116, 186, 26, 13);
+    ctx.fillStyle = 'rgba(14, 32, 28, 0.78)';
+    ctx.fill();
+    roundRect(ctx, 384, 120, Math.max(16, 178 * prog), 18, 9);
+    ctx.fillStyle = COLORS.orange;
+    ctx.fill();
+    ctx.fillStyle = COLORS.white;
+    ctx.font = 'bold 15px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('终点 ×5', 473, 102);
+
+    // 底部简洁操作提示（位于安全区内 y < 1090）
+    ctx.fillStyle = 'rgba(235, 250, 245, 0.9)';
+    ctx.font = 'bold 21px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('👆 单击任意处翻刀连切 · 避开黑炸弹 · 冲向终点乘倍靶！', 320, 1046);
+
+    // 首屏脉冲大按钮（首次点击后立刻消失）
+    if (state.phase === 'ready') {
+      const pulse = 0.94 + Math.sin(state.clock * 5.5) * 0.06;
+      ctx.save();
+      ctx.translate(320, 620);
+      ctx.scale(pulse, pulse);
+      roundRect(ctx, -155, -34, 310, 68, 34);
+      ctx.fillStyle = COLORS.yellow;
+      ctx.fill();
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.stroke();
+      ctx.fillStyle = COLORS.ink;
+      ctx.font = '900 30px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('点一下，马上开切！', 0, 2);
+      ctx.restore();
+    }
+
+    // 屏幕空间大飘字（如 ×5 暴击）
+    for (const pop of state.popups) {
+      if (!pop.screenSpace) continue;
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, pop.life / 0.35);
+      ctx.font = `900 ${pop.size}px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif`;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.lineWidth = 8;
+      ctx.strokeStyle = COLORS.ink;
+      ctx.strokeText(pop.text, pop.x, pop.y);
+      ctx.fillStyle = pop.color;
+      ctx.fillText(pop.text, pop.x, pop.y);
+      ctx.restore();
+    }
+
+    if (state.flashAlpha > 0) {
+      ctx.save();
+      ctx.globalAlpha = state.flashAlpha;
+      ctx.fillStyle = state.flashColor;
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  function drawGameOver() {
+    if (state.phase !== 'gameover') return;
+    const rank = getRank(state.score);
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(10, 22, 18, 0.78)';
+    ctx.fillRect(0, 0, W, H);
+
+    const cardX = 44;
+    const cardY = 196;
+    const cardW = 516;
+    const cardH = 716;
+    const cx = cardX + cardW / 2;
+
+    roundRect(ctx, cardX, cardY, cardW, cardH, 32);
+    ctx.fillStyle = '#19372F';
+    ctx.fill();
+    ctx.lineWidth = 6;
+    ctx.strokeStyle = COLORS.yellow;
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#A7F3D0';
+    ctx.font = 'bold 26px sans-serif';
+    ctx.fillText(state.failReason === 'boom' ? '💣 劈到黑炸弹啦！' : '♨️ 刀掉温泉里啦！', cx, cardY + 56);
+
+    ctx.fillStyle = COLORS.yellow;
+    ctx.font = '900 108px -apple-system, BlinkMacSystemFont, sans-serif';
+    ctx.fillText(String(state.score), cx, cardY + 150);
+
+    if (state.newBest && state.score > 0) {
+      roundRect(ctx, cx + 92, cardY + 94, 118, 34, 17);
+      ctx.fillStyle = COLORS.danger;
+      ctx.fill();
+      ctx.fillStyle = COLORS.white;
+      ctx.font = '900 17px sans-serif';
+      ctx.fillText('新纪录!', cx + 151, cardY + 112);
+    }
+
+    roundRect(ctx, cardX + 58, cardY + 232, cardW - 116, 72, 36);
+    ctx.fillStyle = '#27574B';
+    ctx.fill();
+    ctx.lineWidth = 3.5;
+    ctx.strokeStyle = COLORS.orange;
+    ctx.stroke();
+    ctx.fillStyle = COLORS.white;
+    ctx.font = '900 34px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.fillText(`${rank.badge} ${rank.title}`, cx, cardY + 269);
+
+    ctx.fillStyle = '#D1FAE5';
+    ctx.font = '21px sans-serif';
+    ctx.fillText(rank.desc, cx, cardY + 338);
+
+    const stats = [
+      { label: '切开水果', val: `${state.slicedTotal} 个` },
+      { label: '最高连切', val: `${state.maxCombo} 连` },
+      { label: '历史最高', val: `${state.best} 分` }
+    ];
+    stats.forEach((st, idx) => {
+      const bw = 148;
+      const bx = cardX + 26 + idx * (bw + 10);
+      const by = cardY + 378;
+      roundRect(ctx, bx, by, bw, 96, 18);
+      ctx.fillStyle = 'rgba(12, 28, 24, 0.7)';
+      ctx.fill();
+      ctx.fillStyle = '#86EFAC';
+      ctx.font = 'bold 18px sans-serif';
+      ctx.fillText(st.label, bx + bw / 2, by + 30);
+      ctx.fillStyle = COLORS.white;
+      ctx.font = '900 26px sans-serif';
+      ctx.fillText(st.val, bx + bw / 2, by + 68);
+    });
+
+    ctx.fillStyle = COLORS.yellow;
+    ctx.font = 'bold 21px sans-serif';
+    ctx.fillText('💬 截图去评论区报分，看谁是最强佛系刀神！', cx, cardY + 522);
+
+    roundRect(ctx, RESTART_BTN.x, RESTART_BTN.y, RESTART_BTN.w, RESTART_BTN.h, 43);
+    const btnGrad = ctx.createLinearGradient(0, RESTART_BTN.y, 0, RESTART_BTN.y + RESTART_BTN.h);
+    btnGrad.addColorStop(0, '#FFE066');
+    btnGrad.addColorStop(1, '#F5B800');
+    ctx.fillStyle = btnGrad;
+    ctx.fill();
+    ctx.lineWidth = 5;
+    ctx.strokeStyle = COLORS.ink;
+    ctx.stroke();
+
+    ctx.fillStyle = COLORS.ink;
+    ctx.font = '900 34px -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif';
+    ctx.fillText('单击再来一刀', RESTART_BTN.x + RESTART_BTN.w / 2, RESTART_BTN.y + RESTART_BTN.h / 2 + 2);
+
+    ctx.restore();
+  }
+
+  function render() {
+    ctx.save();
+    ctx.scale(dpr, dpr);
+
+    if (state.shake > 0) {
+      const m = state.shake * 16;
+      ctx.translate((Math.random() - 0.5) * m, (Math.random() - 0.5) * m);
+    }
+
+    drawBackground();
+    drawCapybaraMascot();
+    drawWorld();
+    drawHUD();
+    drawGameOver();
+
+    ctx.restore();
+  }
+
+  window.__CAPY_GAME__ = { state, resetGame, flipKnife, triggerGameOver };
+
+  resetGame();
+  let last = performance.now();
+  function loop(now) {
+    const dt = Math.min(0.05, Math.max(0, (now - last) / 1000));
+    last = now;
+    update(dt);
+    render();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+})();
+</script>
+</body>
+</html>
